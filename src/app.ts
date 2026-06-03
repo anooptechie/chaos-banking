@@ -3,35 +3,52 @@ import './middleware/tracer';
 
 import express from 'express';
 import type { Request, Response } from 'express';
-import { trace, context } from '@opentelemetry/api'; // 1. Imported context alongside trace
+import { trace, context, SpanStatusCode } from '@opentelemetry/api';
 import { chaosMiddleware } from './middleware/chaos';
 
 const app = express();
 const PORT = 3000;
 
-// Standard global middleware parser
 app.use(express.json());
-
-// Mount the Day 3 Fault-Injection and Context Propagation layer globally
 app.use(chaosMiddleware);
 
-// Core Banking Transfer API Route
-app.post('/api/v1/transfer', (req: Request, res: Response) => {
-  console.log("📥 Received incoming transfer request...");
-
-  // 2. FIXED: Swapped trace.getActiveContext() for context.active()
-  const activeSpan = trace.getSpan(context.active());
+app.post('/api/v1/transfer', async (req: Request, res: Response) => {
+  // 1. CAPTURE CONTEXT IMMEDIATELY: Pull the active parent context at the very edge of the handler
+  const parentContext = context.active();
+  const activeSpan = trace.getSpan(parentContext);
   
-  // Generate a distinct, trackable ledger transaction identity string
+  console.log("📥 Received incoming transfer request...");
   const transactionId = `tx_${Math.random().toString(36).substring(2, 11)}`;
 
   if (activeSpan) {
-    // Stamp the span with critical business context for precise trace auditing
     activeSpan.setAttribute('banking.action', 'ledger_transfer');
     activeSpan.setAttribute('banking.transaction_id', transactionId);
     activeSpan.setAttribute('banking.source_account', req.body.source || 'anonymous');
     activeSpan.setAttribute('banking.destination_account', req.body.destination || 'anonymous');
     activeSpan.setAttribute('banking.amount', req.body.amount || 0);
+  }
+
+  // 2. GET TRACER & SPAWN CHILD: Chain this explicitly under the parent context
+  const tracer = trace.getTracer('banking-core-service');
+  const childSpan = tracer.startSpan('db.ledger_balance_check', {}, parentContext);
+
+  try {
+    childSpan.setAttribute('db.system', 'postgresql');
+    childSpan.setAttribute('banking.action', 'read_balance');
+
+    // Simulate database network I/O
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    childSpan.setStatus({ code: SpanStatusCode.OK });
+  } catch (err: any) {
+    childSpan.setStatus({
+      code: SpanStatusCode.ERROR,
+      message: err.message,
+    });
+    childSpan.recordException(err);
+  } finally {
+    // CRITICAL: Spans must be explicitly ended to compute actual latency duration!
+    childSpan.end();
   }
 
   return res.status(200).json({
@@ -41,7 +58,6 @@ app.post('/api/v1/transfer', (req: Request, res: Response) => {
   });
 });
 
-// Capture the server reference to keep the internal socket pipeline explicitly alive
 const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`🏦 Chaos Banking Server listening globally on port ${PORT}`);
 });

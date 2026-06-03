@@ -42,7 +42,7 @@ Verified using `sudo ss -tulpn | grep -E '4317|4318|9411|16686|3000'`:
 
 ### 🧪 Pipeline Sanity Validation
 End-to-end telemetry flow was verified by executing rapid structural transfer payloads from an external console to cross memory batching thresholds:
-```bash
+
 for i in {1..6}; do
   curl -X POST [http://127.0.0.1:3000/api/v1/transfer](http://127.0.0.1:3000/api/v1/transfer) \
        -H "Content-Type: application/json" \
@@ -73,7 +73,6 @@ Verified using `sudo ss -tulpn | grep -E '9411|16686|3000'`:
 ### 🧪 Fault Engine Verification Payloads
 The asynchronous state tracking boundaries were verified by passing targeted control headers over the loopback interface:
 
-```bash
 # 1. Verify Trace Serialization and Latency Retention Over the Active Engine Loop
 curl -i -H "Content-Type: application/json" \
      -H "x-chaos-mode: latency" \
@@ -87,3 +86,33 @@ curl -i -H "Content-Type: application/json" \
      [http://127.0.0.1:3000/api/v1/transfer](http://127.0.0.1:3000/api/v1/transfer)
 
 Result: Injected execution frames successfully evaluated. Latency traces registered precise duration expansion inside Jaeger matching the chaos.latency_ms tracking attributes. Fault requests registered immediate HTTP 500 server errors with complete serialized stack traces bound under the global banking-core-service identifier.
+
+
+## 階 Manual Child Spans & Waterfall Hierarchies (Day 4 Complete)
+To prevent disconnected root loops and capture granular downstream workflows, the application layer was updated to instantiate custom transaction-scoped telemetry spans anchored cleanly within the active asynchronous context.
+
+### 🔌 Span Cascade & Execution Design
+1. **Tracer Instantiation (`src/app.ts`)**
+   - Initialized a named tracker interface bounded under the service identity (`banking-core-service`) to preserve domain isolation.
+   - Leverages `context.active()` at the absolute edge of the route execution context to fetch the ambient parent HTTP span from memory.
+
+2. **Downstream IO Simulation Block**
+   - Spawns a dedicated child span (`db.ledger_balance_check`) explicitly linked to the parent request context.
+   - Stamps targeted execution indicators (`db.system=postgresql`, `banking.action=read_balance`) to isolate database tracing footprints.
+   - Enforces explicit lifecycle execution using a structured `try/catch/finally` block to ensure `childSpan.end()` evaluates precise execution latency even during unhandled handler panic modes.
+
+### 🎯 Network Socket Verification Matrix (Updated)
+Verified using `sudo ss -tulpn | grep -E '9411|16686|3000'`:
+- `127.0.0.1:9411`  ──> Owned by `jaeger-all-in-one` (Zipkin Trace Ingestion Receiver)
+- `*:16686`          ──> Owned by `jaeger-all-in-one` (Web UI Outbound)
+- `*:3000`           ──> Owned by `tsx` / `express` (Global Banking API Gateway Engine)
+
+### 🧪 Waterfall Architecture Verification Payload
+Verified the propagation tree structure by firing a clean operational payload across the network boundary:
+
+curl -i -H "Content-Type: application/json" \
+     -d '{"amount": 250, "source": "savings", "destination": "checking"}' \
+     [http://127.0.0.1:3000/api/v1/transfer](http://127.0.0.1:3000/api/v1/transfer)
+
+
+Result: Total Spans value successfully advanced from 1 to 2. Jaeger cleanly rendered a multi-tier dependency waterfall tree displaying db.ledger_balance_check nested indented inside the HTTP POST timeline frame with an independent ~80ms hardware delay trace.
