@@ -50,3 +50,40 @@ for i in {1..6}; do
 done
 
 Result: 100% of generated transaction spans successfully bypassed background OTLP loops, registering sub-2ms traces inside the Jaeger dashboard under the explicit banking-core-service identifier.
+
+
+## 🧪 Manual Context Propagation & Fault Injection (Day 3 Complete)
+The runtime was enhanced with an infrastructure-agnostic programmatic fault-injection layer to simulate downstream system degradation and protocol connection drops directly inside the application execution frame without altering binary systemd topologies.
+
+### ⚙️ Telemetry & Middleware Layout
+1. **Core OpenTelemetry Context Extractor (`src/middleware/chaos.ts`)**
+   - Leverages `@opentelemetry/api` `context.active()` to intercept and bind metadata to the active execution frame without spawning isolated root loops.
+   - Monitors ingress traffic for the explicit trigger header `x-chaos-mode` to evaluate telemetry overrides dynamically at runtime.
+
+2. **Injected Failure Modes**
+   - **`latency`**: Enforces an asynchronous promise-wrapped `setTimeout` block injecting a random execution penalty between 1000ms and 3000ms.
+   - **`failure`**: Aborts the execution flow early, logging an explicit `ETIMEDOUT` database stack trace via `recordException`, stamping the span status to `ERROR`, and returning an uncacheable HTTP `500` JSON payload.
+
+### 🎯 Network Socket Verification Matrix (Updated)
+Verified using `sudo ss -tulpn | grep -E '9411|16686|3000'`:
+- `127.0.0.1:9411`  ──> Owned by `jaeger-all-in-one` (Zipkin Trace Ingestion Receiver)
+- `*:16686`          ──> Owned by `jaeger-all-in-one` (Web UI Outbound)
+- `*:3000`           ──> Owned by `tsx` / `express` (Global Banking API Gateway Engine)
+
+### 🧪 Fault Engine Verification Payloads
+The asynchronous state tracking boundaries were verified by passing targeted control headers over the loopback interface:
+
+```bash
+# 1. Verify Trace Serialization and Latency Retention Over the Active Engine Loop
+curl -i -H "Content-Type: application/json" \
+     -H "x-chaos-mode: latency" \
+     -d '{"amount": 100, "source": "savings", "destination": "checking"}' \
+     [http://127.0.0.1:3000/api/v1/transfer](http://127.0.0.1:3000/api/v1/transfer)
+
+# 2. Verify Explicit Status Exception Handling and UI Red-Badge Mapping
+curl -i -H "Content-Type: application/json" \
+     -H "x-chaos-mode: failure" \
+     -d '{"amount": 500, "source": "savings", "destination": "checking"}' \
+     [http://127.0.0.1:3000/api/v1/transfer](http://127.0.0.1:3000/api/v1/transfer)
+
+Result: Injected execution frames successfully evaluated. Latency traces registered precise duration expansion inside Jaeger matching the chaos.latency_ms tracking attributes. Fault requests registered immediate HTTP 500 server errors with complete serialized stack traces bound under the global banking-core-service identifier.
