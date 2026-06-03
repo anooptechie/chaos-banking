@@ -152,3 +152,23 @@ curl -i [http://127.0.0.1:3000/api/v1/history/acc_99382](http://127.0.0.1:3000/a
 curl -i -H "x-chaos-mode: latency" [http://127.0.0.1:3000/api/v1/balance/acc_99382](http://127.0.0.1:3000/api/v1/balance/acc_99382)
 
 Result: Router migration completed cleanly. Jaeger interface dropdown parameters successfully registered three active operational signatures: db.ledger_balance_check, db.query_balance, and db.fetch_history. Multi-tier execution timelines show perfect parent-child indentation matching real network/IO block distributions.
+
+
+## ⚖️ Automated Load Testing & Anomaly Profiles (Day 6 Complete)
+The full API pipeline was subjected to concurrent transactional simulation runs utilizing the Grafana k6 engine to establish runtime baselines and observe structural telemetry profiles under heavy load.
+
+### 📊 Simulation Run Configuration
+- **Concurrency Curve**: Gradual ramp-up from 0 to 15 Virtual Users (VUs) over 10s, sustained load for 30s, and a 5s cool-down.
+- **Traffic Split**: 40% Balance Inquiries (`GET`), 30% Ledger History Queries (`GET`), 30% Funds Transfers (`POST`).
+- **Anomaly Injection Rate**: 10% dynamic probability for artificial latency generation (1s–3s), 10% probability for structural application failure triggers.
+
+### 📉 k6 Performance Metric Evaluation Matrix
+- **Total Requests Executed**: 443 iterations (~9.70 reqs/sec)
+- **Global Error Signature (`http_req_failed`)**: 10.83% (48 structural drops matching the expected 10% failure injection profile)
+- **Functional Assertions (`checks_succeeded`)**: 100% verification across all evaluated states (`200 OK` on clean paths, structured `500 Internal Error` on failure branches)
+- **Latency Spectrum (`http_req_duration`)**:
+  - `Median (p50)`: 82.66ms (Standard uninhibited ledger query and internal IO loop processing time)
+  - `Long-Tail (p90)`: 1.29s (Symptom of the asynchronous promise-wrapped chaos engine delay blocks)
+  - `Peak (p95)`: 2.12s (Maximum delay compounding during high-latency evaluation windows)
+
+**Result:** Verified multi-route tracking capability under concurrent volume. The error interception frameworks maintained strict data serialization stability. The Jaeger UI dashboard successfully populated distinct traces showing a realistic mix of healthy application cascades, elongated execution timelines, and crimson failure tags across all endpoints.
