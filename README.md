@@ -116,3 +116,39 @@ curl -i -H "Content-Type: application/json" \
 
 
 Result: Total Spans value successfully advanced from 1 to 2. Jaeger cleanly rendered a multi-tier dependency waterfall tree displaying db.ledger_balance_check nested indented inside the HTTP POST timeline frame with an independent ~80ms hardware delay trace.
+
+
+## 🛣️ Route Expansion & Full Span Coverage (Day 5 Complete)
+The application architecture was refactored from single inline route structures into a decoupled, modular Express Router pipeline (`src/routes/banking.ts`) to comprehensively cover core ledger operations under unified telemetry constraints.
+
+### 📐 Expanded Telemetry Fingerprints
+Every ingress channel maps custom metadata parameters to the parent execution frame before delegating IO tasks to matching database child spans:
+
+1. **`GET /api/v1/balance/:accountId`**
+   - **Parent Attributes**: `banking.action=view_balance`, `banking.account_id`
+   - **Child Operation**: `db.query_balance` (Captures mock hardware query seek variations of 15ms - 45ms)
+
+2. **`GET /api/v1/history/:accountId`**
+   - **Parent Attributes**: `banking.action=audit_history`, `banking.account_id`
+   - **Child Operation**: `db.fetch_history` (Captures disk page scans simulating a fixed 140ms data compile layout)
+
+### 🎯 Network Socket Verification Matrix (Updated)
+Verified using `sudo ss -tulpn | grep -E '9411|16686|3000'`:
+- `127.0.0.1:9411`  ──> Owned by `jaeger-all-in-one` (Zipkin Trace Ingestion Receiver)
+- `*:16686`          ──> Owned by `jaeger-all-in-one` (Web UI Outbound)
+- `*:3000`           ──> Owned by `tsx` / `express` (Global Banking API Gateway Engine)
+
+### 🧪 Multi-Route Execution Verification Payloads
+The structural verification across the expanded API surface area was confirmed using targeted loopback inquiries:
+
+
+# 1. Verify Balance Query Ingress and Variable Database Seek Simulation Loop
+curl -i [http://127.0.0.1:3000/api/v1/balance/acc_99382](http://127.0.0.1:3000/api/v1/balance/acc_99382)
+
+# 2. Verify Deep History Ledger Fetch and Long-Tail Disk Scan Delay
+curl -i [http://127.0.0.1:3000/api/v1/history/acc_99382](http://127.0.0.1:3000/api/v1/history/acc_99382)
+
+# 3. Verify End-to-End Fault Resilience Interception Across Expanded Routes
+curl -i -H "x-chaos-mode: latency" [http://127.0.0.1:3000/api/v1/balance/acc_99382](http://127.0.0.1:3000/api/v1/balance/acc_99382)
+
+Result: Router migration completed cleanly. Jaeger interface dropdown parameters successfully registered three active operational signatures: db.ledger_balance_check, db.query_balance, and db.fetch_history. Multi-tier execution timelines show perfect parent-child indentation matching real network/IO block distributions.
