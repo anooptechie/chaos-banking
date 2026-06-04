@@ -6,7 +6,7 @@ const router = Router();
 const tracer = trace.getTracer('banking-core-service');
 
 // ==========================================
-// 1. POST /api/v1/transfer
+// 1. POST /api/v1/transfer (Enriched with Span Events)
 // ==========================================
 router.post('/transfer', async (req: Request, res: Response) => {
   const parentContext = context.active();
@@ -25,7 +25,31 @@ router.post('/transfer', async (req: Request, res: Response) => {
   try {
     childSpan.setAttribute('db.system', 'postgresql');
     childSpan.setAttribute('banking.action', 'read_balance');
-    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    // 🌟 Event 1: Ledger Lock Acquisition
+    childSpan.addEvent('ledger.lock_acquired', {
+      'ledger.target_account': req.body.source || 'anonymous',
+      'ledger.lock_type': 'ROW_EXCLUSIVE'
+    });
+
+    // Simulate database lookup latency
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // 🌟 Event 2: Source Account Debited
+    childSpan.addEvent('ledger.balance_deducted', {
+      'ledger.account': req.body.source || 'anonymous',
+      'ledger.amount_deducted': req.body.amount || 0
+    });
+
+    // Simulate final ledger commit write time
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // 🌟 Event 3: Destination Account Credited
+    childSpan.addEvent('ledger.balance_credited', {
+      'ledger.account': req.body.destination || 'anonymous',
+      'ledger.amount_credited': req.body.amount || 0
+    });
+
     childSpan.setStatus({ code: SpanStatusCode.OK });
   } catch (err: any) {
     childSpan.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
@@ -59,8 +83,9 @@ router.get('/balance/:accountId', async (req: Request, res: Response) => {
     childSpan.setAttribute('db.system', 'postgresql');
     childSpan.setAttribute('db.operation', 'SELECT');
     
-    // Simulate cache hit/miss query latency variation
-    const queryLatency = Math.floor(Math.random() * 30) + 15; // 15ms - 45ms
+    childSpan.addEvent('db.query_executed', { 'db.plan': 'Index Scan using idx_accounts' });
+
+    const queryLatency = Math.floor(Math.random() * 30) + 15;
     await new Promise((resolve) => setTimeout(resolve, queryLatency));
     
     childSpan.setStatus({ code: SpanStatusCode.OK });
@@ -97,9 +122,12 @@ router.get('/history/:accountId', async (req: Request, res: Response) => {
     childSpan.setAttribute('db.system', 'postgresql');
     childSpan.setAttribute('db.operation', 'SELECT_ALL');
     
-    // Audit logs take longer to seek across database pages
-    await new Promise((resolve) => setTimeout(resolve, 140)); // 140ms data compile
+    childSpan.addEvent('db.scan_started', { 'db.tablespace': 'pg_default' });
     
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    
+    childSpan.addEvent('db.scan_completed', { 'db.rows_buffered': 3 });
+
     childSpan.setStatus({ code: SpanStatusCode.OK });
   } catch (err: any) {
     childSpan.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
