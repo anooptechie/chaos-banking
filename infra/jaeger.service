@@ -1,0 +1,13 @@
+[Unit]
+Description=Jaeger All-In-One Tracing Backend
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+# Explicitly binding the gRPC model receiver to port 14250 on localhost to prevent port collisions
+ExecStart=/home/ubuntu/jaeger/jaeger-all-in-one --collector.grpc-server.host-port=127.0.0.1:14250 --collector.otlp.grpc.host-port=127.0.0.1:4320 --collector.otlp.http.host-port=127.0.0.1:4321 --collector.zipkin.host-port=127.0.0.1:9411
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
