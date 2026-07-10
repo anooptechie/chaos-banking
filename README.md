@@ -1,199 +1,181 @@
-# Phase 2: Chaos Mesh Banking Lab (Telemetry Platform)
+# Chaos Banking Lab — Observability Platform
 
-This repository contains the application layer and core configurations for a distributed tracing and runtime fault-injection lab deployed natively on an AWS EC2 instance.
+A production-style distributed tracing platform built on AWS EC2, designed to answer a real engineering question: **how do you make a backend system fully visible without sacrificing performance?**
 
-## 🏢 Infrastructure Architecture (Day 1 Complete)
-The observability pipeline is deployed as native Linux binaries managed via `systemd` on Ubuntu 24, avoiding containerization layers to maximize performance and study OS-level systems engineering.
+Built with Node.js, Express, OpenTelemetry, and Jaeger — running as native Linux services on Ubuntu, managed via systemd.
 
-### ⚙️ System Service Layout
-1. **Jaeger Backend (`jaeger.service`)**
-   - Location: `/home/ubuntu/jaeger/jaeger-all-in-one`
-   - Configured via systemd to bind the gRPC ingestion model strictly to `127.0.0.1:14250` and disable its internal OTLP listener to avoid port collisions on `4317`.
-   - Web UI exposed on port `16686`.
+---
 
-2. **OpenTelemetry Collector (`otelcol-contrib.service`)**
-   - Location: `/etc/otelcol-contrib/config.yaml`
-   - Configured with an OTLP receiver listening on `127.0.0.1:4317` to ingest traces from the application runtime and export them over gRPC to Jaeger.
+## What This Project Does
 
-### 🎯 Network Socket Verification Matrix
-Verified using `sudo ss -tulpn | grep -E '4317|14250|16686'`:
-- `127.0.0.1:14250` ──> Owned by `jaeger-all-in-one` (Ingestion)
-- `127.0.0.1:4317`  ──> Owned by `otelcol-contrib` (OTel Collection Inbound)
-- `*:16686`           ──> Owned by `jaeger-all-in-one` (Web UI Outbound)
+This project instruments a banking API with a full observability stack. Every HTTP request, every database operation, and every injected failure produces a structured, correlated trace visible in the Jaeger UI.
 
-## 🔄 Telemetry & Pipeline Realignment (Day 2 Complete)
-Due to upstream version deprecations in `otelcol-contrib v0.100.0` (removal of the native Jaeger Thrift exporter) and silent serialization drops over standard OTLP HTTP channels, the telemetry pipeline was re-architected to route traces over the battle-tested Zipkin protocol.
+The system supports three request modes:
 
-### 🔌 Application Instrumentation & Exporter Layout
-1. **Core SDK Engine (`src/middleware/tracer.ts`)**
-   - Switched from OTLP to `@opentelemetry/exporter-zipkin` to guarantee trace delivery.
-   - Configured to export spans directly to Jaeger's native Zipkin endpoint at `http://127.0.0.1:9411/api/v2/spans`.
-   - Setup graceful `SIGINT` and `SIGTERM` handlers to cleanly flush the memory span buffers to the network layer before process termination.
+| Mode | Behaviour |
+|---|---|
+| Normal | Request processes cleanly, trace shows sub-5ms execution |
+| `x-chaos-mode: latency` | 1–3 second artificial delay injected, visible as a long span in Jaeger |
+| `x-chaos-mode: failure` | Request fails with 503, span marked ERROR with exception recorded |
 
-2. **Runtime Environment Isolation**
-   - Telemetry boundaries are enforced at the process boot stage by injecting the service name as an environment variable (`OTEL_SERVICE_NAME=banking-core-service`) to prevent fallback identity mapping in downstream dashboards.
+---
 
-### 🎯 Network Socket Verification Matrix (Updated)
-Verified using `sudo ss -tulpn | grep -E '4317|4318|9411|16686|3000'`:
-- `127.0.0.1:4317`  ──> Owned by `otelcol-contrib` (System Inbound Daemon)
-- `127.0.0.1:9411`  ──> Owned by `jaeger-all-in-one` (Zipkin Ingestion Receiver)
-- `*:16686`          ──> Owned by `jaeger-all-in-one` (Web UI Dashboard)
-- `*:3000`           ──> Owned by `jaeger-all-in-one` / `tsx` (Express Server Global)
+## Tech Stack
 
-### 🧪 Pipeline Sanity Validation
-End-to-end telemetry flow was verified by executing rapid structural transfer payloads from an external console to cross memory batching thresholds:
+| Layer | Technology |
+|---|---|
+| Runtime | Node.js, TypeScript, Express |
+| Tracing SDK | OpenTelemetry (`@opentelemetry/sdk-node`) |
+| Trace Exporter | Zipkin (`@opentelemetry/exporter-zipkin`) |
+| Trace Backend | Jaeger All-In-One v1.57 |
+| Infrastructure | AWS EC2, Ubuntu 24, systemd |
+| Load Testing | Grafana k6 |
 
-for i in {1..6}; do
-  curl -X POST [http://127.0.0.1:3000/api/v1/transfer](http://127.0.0.1:3000/api/v1/transfer) \
-       -H "Content-Type: application/json" \
-       -d '{"amount": 250, "source": "savings", "destination": "checking"}'
-done
+---
 
-Result: 100% of generated transaction spans successfully bypassed background OTLP loops, registering sub-2ms traces inside the Jaeger dashboard under the explicit banking-core-service identifier.
+## API Endpoints
 
+```
+POST /api/v1/transfer              # Funds transfer with ledger balance check
+GET  /api/v1/balance/:accountId    # Account balance query
+GET  /api/v1/history/:accountId    # Transaction history fetch
+```
 
-## 🧪 Manual Context Propagation & Fault Injection (Day 3 Complete)
-The runtime was enhanced with an infrastructure-agnostic programmatic fault-injection layer to simulate downstream system degradation and protocol connection drops directly inside the application execution frame without altering binary systemd topologies.
+Each endpoint produces a **parent-child trace hierarchy** in Jaeger:
 
-### ⚙️ Telemetry & Middleware Layout
-1. **Core OpenTelemetry Context Extractor (`src/middleware/chaos.ts`)**
-   - Leverages `@opentelemetry/api` `context.active()` to intercept and bind metadata to the active execution frame without spawning isolated root loops.
-   - Monitors ingress traffic for the explicit trigger header `x-chaos-mode` to evaluate telemetry overrides dynamically at runtime.
+```
+POST /api/v1/transfer  →  82ms  (parent span)
+  └── db.ledger_balance_check  →  80ms  (child span)
+        ├── ledger.lock_acquired       @ 15µs
+        ├── ledger.balance_deducted    @ 40ms
+        └── ledger.balance_credited    @ 80ms
+```
 
-2. **Injected Failure Modes**
-   - **`latency`**: Enforces an asynchronous promise-wrapped `setTimeout` block injecting a random execution penalty between 1000ms and 3000ms.
-   - **`failure`**: Aborts the execution flow early, logging an explicit `ETIMEDOUT` database stack trace via `recordException`, stamping the span status to `ERROR`, and returning an uncacheable HTTP `500` JSON payload.
+---
 
-### 🎯 Network Socket Verification Matrix (Updated)
-Verified using `sudo ss -tulpn | grep -E '9411|16686|3000'`:
-- `127.0.0.1:9411`  ──> Owned by `jaeger-all-in-one` (Zipkin Trace Ingestion Receiver)
-- `*:16686`          ──> Owned by `jaeger-all-in-one` (Web UI Outbound)
-- `*:3000`           ──> Owned by `tsx` / `express` (Global Banking API Gateway Engine)
+## Key Engineering Decisions
 
-### 🧪 Fault Engine Verification Payloads
-The asynchronous state tracking boundaries were verified by passing targeted control headers over the loopback interface:
+### 1. Native Binaries over Docker
+Jaeger and the OTel Collector run as native systemd services rather than containers. This gave hands-on experience with Linux service management, process supervision, and port-level debugging — skills closer to real infrastructure work than a Docker Compose abstraction.
 
-# 1. Verify Trace Serialization and Latency Retention Over the Active Engine Loop
-curl -i -H "Content-Type: application/json" \
-     -H "x-chaos-mode: latency" \
-     -d '{"amount": 100, "source": "savings", "destination": "checking"}' \
-     [http://127.0.0.1:3000/api/v1/transfer](http://127.0.0.1:3000/api/v1/transfer)
+### 2. Zipkin Protocol over OTLP
+The original design used OTLP HTTP to forward traces through the OTel Collector to Jaeger. After debugging 9 distinct failure modes — port collisions, protocol mismatches, version deprecations, and silent exporter failures — the pipeline was re-architected to use the Zipkin protocol directly. Zipkin is battle-tested with Jaeger and eliminated the silent failure modes that plagued the OTLP path.
 
-# 2. Verify Explicit Status Exception Handling and UI Red-Badge Mapping
-curl -i -H "Content-Type: application/json" \
-     -H "x-chaos-mode: failure" \
-     -d '{"amount": 500, "source": "savings", "destination": "checking"}' \
-     [http://127.0.0.1:3000/api/v1/transfer](http://127.0.0.1:3000/api/v1/transfer)
+### 3. Manual Span Creation with context.active()
+Rather than relying entirely on auto-instrumentation, child spans are manually created and explicitly chained to the active request context using `context.active()`. This creates the nested waterfall hierarchy visible in Jaeger and ensures database operations appear as children of their parent HTTP request — not as disconnected root spans.
 
-Result: Injected execution frames successfully evaluated. Latency traces registered precise duration expansion inside Jaeger matching the chaos.latency_ms tracking attributes. Fault requests registered immediate HTTP 500 server errors with complete serialized stack traces bound under the global banking-core-service identifier.
+### 4. Span Events over Log Statements
+Critical business milestones are attached directly to active spans using `childSpan.addEvent()` rather than written as separate log lines. This eliminates the need to correlate logs and traces across two separate systems during incident investigation.
 
+---
 
-## 階 Manual Child Spans & Waterfall Hierarchies (Day 4 Complete)
-To prevent disconnected root loops and capture granular downstream workflows, the application layer was updated to instantiate custom transaction-scoped telemetry spans anchored cleanly within the active asynchronous context.
+## Infrastructure Layout
 
-### 🔌 Span Cascade & Execution Design
-1. **Tracer Instantiation (`src/app.ts`)**
-   - Initialized a named tracker interface bounded under the service identity (`banking-core-service`) to preserve domain isolation.
-   - Leverages `context.active()` at the absolute edge of the route execution context to fetch the ambient parent HTTP span from memory.
+```
+AWS EC2 (Ubuntu 24)
+├── Express App (port 3000)           — Banking API
+├── Jaeger All-In-One (port 16686)    — Trace storage + UI
+│     └── Zipkin receiver (port 9411) — Trace ingestion
+└── OTel Collector (port 4317/4318)   — Optional collection layer
+```
 
-2. **Downstream IO Simulation Block**
-   - Spawns a dedicated child span (`db.ledger_balance_check`) explicitly linked to the parent request context.
-   - Stamps targeted execution indicators (`db.system=postgresql`, `banking.action=read_balance`) to isolate database tracing footprints.
-   - Enforces explicit lifecycle execution using a structured `try/catch/finally` block to ensure `childSpan.end()` evaluates precise execution latency even during unhandled handler panic modes.
+All inter-service traffic stays on `localhost`. Port 3000 and 16686 are the only ports exposed externally, restricted to a specific IP via AWS Security Group.
 
-### 🎯 Network Socket Verification Matrix (Updated)
-Verified using `sudo ss -tulpn | grep -E '9411|16686|3000'`:
-- `127.0.0.1:9411`  ──> Owned by `jaeger-all-in-one` (Zipkin Trace Ingestion Receiver)
-- `*:16686`          ──> Owned by `jaeger-all-in-one` (Web UI Outbound)
-- `*:3000`           ──> Owned by `tsx` / `express` (Global Banking API Gateway Engine)
+---
 
-### 🧪 Waterfall Architecture Verification Payload
-Verified the propagation tree structure by firing a clean operational payload across the network boundary:
+## Load Test Results (k6)
 
-curl -i -H "Content-Type: application/json" \
-     -d '{"amount": 250, "source": "savings", "destination": "checking"}' \
-     [http://127.0.0.1:3000/api/v1/transfer](http://127.0.0.1:3000/api/v1/transfer)
+Sustained load test: 15 virtual users, 30 seconds, across all three endpoints.
 
+| Metric | Result |
+|---|---|
+| Total requests | 443 (~9.70 req/s) |
+| Error rate | 10.83% (matching 10% chaos injection probability) |
+| Assertion pass rate | 100% |
+| Median latency (p50) | 82.66ms |
+| p90 latency | 1.29s |
+| p95 latency | 2.12s |
 
-Result: Total Spans value successfully advanced from 1 to 2. Jaeger cleanly rendered a multi-tier dependency waterfall tree displaying db.ledger_balance_check nested indented inside the HTTP POST timeline frame with an independent ~80ms hardware delay trace.
+The p90 and p95 spikes reflect intentional chaos latency injection (1–3s delays). Normal requests consistently completed under 100ms.
 
+---
 
-## 🛣️ Route Expansion & Full Span Coverage (Day 5 Complete)
-The application architecture was refactored from single inline route structures into a decoupled, modular Express Router pipeline (`src/routes/banking.ts`) to comprehensively cover core ledger operations under unified telemetry constraints.
+## What I Learned
 
-### 📐 Expanded Telemetry Fingerprints
-Every ingress channel maps custom metadata parameters to the parent execution frame before delegating IO tasks to matching database child spans:
+- **Observability tooling fails silently.** The OTel SDK never crashes your app on export errors. Every misconfiguration — wrong port, wrong protocol, wrong exporter version — produces zero error logs. Debugging required isolating each layer of the pipeline independently.
 
-1. **`GET /api/v1/balance/:accountId`**
-   - **Parent Attributes**: `banking.action=view_balance`, `banking.account_id`
-   - **Child Operation**: `db.query_balance` (Captures mock hardware query seek variations of 15ms - 45ms)
+- **Import order determines trace completeness.** OpenTelemetry must be initialized before any other module is imported. If Express loads first, parts of the request lifecycle escape instrumentation entirely.
 
-2. **`GET /api/v1/history/:accountId`**
-   - **Parent Attributes**: `banking.action=audit_history`, `banking.account_id`
-   - **Child Operation**: `db.fetch_history` (Captures disk page scans simulating a fixed 140ms data compile layout)
+- **context.active() is what creates the waterfall.** Calling `tracer.startSpan()` without passing the active context creates a root span — a completely separate trace in Jaeger. Passing `context.active()` chains the new span as a child. One line of code, completely different debugging experience.
 
-### 🎯 Network Socket Verification Matrix (Updated)
-Verified using `sudo ss -tulpn | grep -E '9411|16686|3000'`:
-- `127.0.0.1:9411`  ──> Owned by `jaeger-all-in-one` (Zipkin Trace Ingestion Receiver)
-- `*:16686`          ──> Owned by `jaeger-all-in-one` (Web UI Outbound)
-- `*:3000`           ──> Owned by `tsx` / `express` (Global Banking API Gateway Engine)
+- **Span events replace log correlation.** Attaching milestones directly to spans means one tool, one timeline, zero manual timestamp alignment during incidents.
 
-### 🧪 Multi-Route Execution Verification Payloads
-The structural verification across the expanded API surface area was confirmed using targeted loopback inquiries:
+---
 
+## Running the Project
 
-# 1. Verify Balance Query Ingress and Variable Database Seek Simulation Loop
-curl -i [http://127.0.0.1:3000/api/v1/balance/acc_99382](http://127.0.0.1:3000/api/v1/balance/acc_99382)
+### Prerequisites
+- AWS EC2 instance (Ubuntu 24, t3.small or larger)
+- Node.js v20+
+- Jaeger All-In-One binary
+- otelcol-contrib (optional)
 
-# 2. Verify Deep History Ledger Fetch and Long-Tail Disk Scan Delay
-curl -i [http://127.0.0.1:3000/api/v1/history/acc_99382](http://127.0.0.1:3000/api/v1/history/acc_99382)
+### Start Jaeger
+```bash
+sudo systemctl start jaeger
+```
 
-# 3. Verify End-to-End Fault Resilience Interception Across Expanded Routes
-curl -i -H "x-chaos-mode: latency" [http://127.0.0.1:3000/api/v1/balance/acc_99382](http://127.0.0.1:3000/api/v1/balance/acc_99382)
+### Start the App
+```bash
+cd chaos-banking
+OTEL_SERVICE_NAME=banking-core-service npx tsx src/app.ts
+```
 
-Result: Router migration completed cleanly. Jaeger interface dropdown parameters successfully registered three active operational signatures: db.ledger_balance_check, db.query_balance, and db.fetch_history. Multi-tier execution timelines show perfect parent-child indentation matching real network/IO block distributions.
+### Fire Test Requests
+```bash
+# Normal request
+curl -X POST http://localhost:3000/api/v1/transfer \
+  -H "Content-Type: application/json" \
+  -d '{"amount": 100, "source": "savings", "destination": "checking"}'
 
+# Latency injection
+curl -X POST http://localhost:3000/api/v1/transfer \
+  -H "Content-Type: application/json" \
+  -H "x-chaos-mode: latency" \
+  -d '{"amount": 100, "source": "savings", "destination": "checking"}'
 
-## ⚖️ Automated Load Testing & Anomaly Profiles (Day 6 Complete)
-The full API pipeline was subjected to concurrent transactional simulation runs utilizing the Grafana k6 engine to establish runtime baselines and observe structural telemetry profiles under heavy load.
+# Failure injection
+curl -X POST http://localhost:3000/api/v1/transfer \
+  -H "Content-Type: application/json" \
+  -H "x-chaos-mode: failure" \
+  -d '{"amount": 100, "source": "savings", "destination": "checking"}'
+```
 
-### 📊 Simulation Run Configuration
-- **Concurrency Curve**: Gradual ramp-up from 0 to 15 Virtual Users (VUs) over 10s, sustained load for 30s, and a 5s cool-down.
-- **Traffic Split**: 40% Balance Inquiries (`GET`), 30% Ledger History Queries (`GET`), 30% Funds Transfers (`POST`).
-- **Anomaly Injection Rate**: 10% dynamic probability for artificial latency generation (1s–3s), 10% probability for structural application failure triggers.
+### View Traces
+Open `http://<YOUR_EC2_IP>:16686` in your browser, select `banking-core-service` from the dropdown, and click **Find Traces**.
 
-### 📉 k6 Performance Metric Evaluation Matrix
-- **Total Requests Executed**: 443 iterations (~9.70 reqs/sec)
-- **Global Error Signature (`http_req_failed`)**: 10.83% (48 structural drops matching the expected 10% failure injection profile)
-- **Functional Assertions (`checks_succeeded`)**: 100% verification across all evaluated states (`200 OK` on clean paths, structured `500 Internal Error` on failure branches)
-- **Latency Spectrum (`http_req_duration`)**:
-  - `Median (p50)`: 82.66ms (Standard uninhibited ledger query and internal IO loop processing time)
-  - `Long-Tail (p90)`: 1.29s (Symptom of the asynchronous promise-wrapped chaos engine delay blocks)
-  - `Peak (p95)`: 2.12s (Maximum delay compounding during high-latency evaluation windows)
-
-**Result:** Verified multi-route tracking capability under concurrent volume. The error interception frameworks maintained strict data serialization stability. The Jaeger UI dashboard successfully populated distinct traces showing a realistic mix of healthy application cascades, elongated execution timelines, and crimson failure tags across all endpoints.
-
-
-## 🌟 Structured Span Events & Micro-Diagnostics (Day 7 Complete)
-The observability telemetry was finalized by integrating fine-grained, in-line span events inside active database operations to log execution transitions dynamically without creating detached logging contexts.
-
-### 🔬 Telemetry Logging Micro-Architecture
-Rather than outputting unstructured console lines, contextual milestones are bound to the `db.ledger_balance_check` execution span lifecycle using `childSpan.addEvent()` to capture micro-timestamped operations:
-
-1. **`ledger.lock_acquired`** – Emitted immediately upon handler entry to map data isolation concurrency initialization parameters.
-2. **`ledger.balance_deducted`** – Emitted exactly after the primary source-account debit routine to track asset state adjustments.
-3. **`ledger.balance_credited`** – Emitted upon successful ledger commit to confirm the transfer execution pipeline loop completed.
-
-### 🎯 Network Socket Verification Matrix (Final State)
-Verified using `sudo ss -tulpn | grep -E '9411|16686|3000'`:
-- `127.0.0.1:9411`  ──> Owned by `jaeger-all-in-one` (Zipkin Trace Ingestion Receiver)
-- `*:16686`          ──> Owned by `jaeger-all-in-one` (Web UI Outbound)
-- `*:3000`           ──> Owned by `tsx` / `express` (Global Banking API Gateway Engine)
-
-### 🧪 Event Trace Verification Payload
-The correctness of the fine-grained diagnostic stream was verified under multi-user simulation volume via our automated testing suite:
-
+### Run Load Test
 ```bash
 k6 run tests/load_simulation.js
+```
 
-Result: Structured event emission successfully validated. The Jaeger UI Logs drop-down maps exact micro-timestamp milestones (17µs, 40.29ms, and 80.54ms) within individual transaction parent rows, capturing step-by-step state changes along with their respective business data payloads.
+---
+
+## Infrastructure Config Files
+
+See the `/infra` directory for:
+- `jaeger.service` — systemd unit file for Jaeger
+- `otelcol-config.yaml` — OTel Collector configuration
+
+---
+
+## Project Context
+
+This is Phase 2 of a 4-phase backend systems engineering portfolio:
+
+| Phase | Project | Focus |
+|---|---|---|
+| 1 | Multi-Tenant Analytics | PostgreSQL storage engines, B-Tree vs BRIN indexing, PgBouncer |
+| 2 | **Chaos Banking Lab** | **Distributed tracing, OpenTelemetry, chaos engineering** |
+| 3 | Fleet Geo-Tracking | Kafka, event streaming, consumer groups |
+| 4 | Stock Ticker | gRPC, Protocol Buffers, bidirectional streaming |
